@@ -88,6 +88,18 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:19006",
 ]
 
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^https://.*\.vercel\.app$",
+    r"^https://.*\.onrender\.com$",
+    r"^https://.*\.pages\.dev$",
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    "https://*.onrender.com",
+    "https://*.vercel.app",
+    "https://*.pages.dev",
+]
+
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
@@ -111,15 +123,24 @@ WSGI_APPLICATION = 'pacific.wsgi.application'
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
 
 DATABASES = {
-   'default': {
+    'default': {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': 'onevibe',
         'USER': 'onevibe_nov18',
         'PASSWORD': 'OneVibe@1811',
         'HOST': 'localhost',
         'PORT': '5432',
-   }
+    }
 }
+
+# Use Supabase / Render PostgreSQL when DATABASE_URL is provided in the environment
+if os.environ.get('DATABASE_URL'):
+    import dj_database_url
+    DATABASES['default'] = dj_database_url.config(
+        default=os.environ['DATABASE_URL'],
+        conn_max_age=600,
+        ssl_require=True,
+    )
 
 
 # Password validation
@@ -174,7 +195,8 @@ USE_TZ = True
 STATIC_URL = '/static/'
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
 
-STATICFILES_DIRS = (BASE_DIR + '/static/',)
+_static_dir = os.path.join(BASE_DIR, 'static')
+STATICFILES_DIRS = [_static_dir] if os.path.isdir(_static_dir) else []
 
 #Managing Media
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
