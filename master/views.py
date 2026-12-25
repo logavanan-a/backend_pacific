@@ -323,6 +323,11 @@ class MenusAPIView(ListAPIView):
         context["categories_by_slug"] = {
             category.slug: category for category in Category.objects.filter(status=2)
         }
+        # one query for the whole menu tree instead of one per menu entry
+        children = {}
+        for menu in Menus.objects.filter(parent__isnull=False, status=2).order_by("menu_order", "id"):
+            children.setdefault(menu.parent_id, []).append(menu)
+        context["menus_by_parent"] = children
         return context
 
     def get_queryset(self):

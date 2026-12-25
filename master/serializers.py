@@ -142,7 +142,8 @@ class MenusSerializer(serializers.ModelSerializer):
         }
 
     def get_sub_menus(self, obj):
-        menus = obj.get_sub_menus()
+        children = self.context.get("menus_by_parent")
+        menus = obj.get_sub_menus() if children is None else children.get(obj.id, [])
         return MenusSerializer(
             menus,
             many=True,
