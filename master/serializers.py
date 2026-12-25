@@ -364,50 +364,114 @@ class ProductSerializer(serializers.ModelSerializer):
             "related_colors",
         ]
 
+    # The list endpoint serializes the whole catalogue, so everything below is computed
+    # once per response and shared through the serializer context (no per-product queries).
+
+    def _cache(self, key, build):
+        store = self.context.setdefault("_product_cache", {})
+        if key not in store:
+            store[key] = build()
+        return store[key]
+
+    def _category_chart(self, category):
+        charts = self._cache("category_charts", dict)
+        if category.id not in charts:
+            chart = (
+                SizeChart.objects
+                .filter(status=2, category_id=category.id, product__isnull=True)
+                .first()
+            )
+            if chart is None and category.parent_id:
+                chart = self._category_chart(category.parent)
+            charts[category.id] = chart
+        return charts[category.id]
+
+    def _resolve_size_chart(self, obj):
+        """Same precedence as SizeChart.resolve_for_product, with category lookups cached."""
+        if obj.size_chart and obj.size_chart.status == 2:
+            return obj.size_chart
+        override = getattr(obj, "size_chart_override", None)
+        if override and override.status == 2:
+            return override
+        return self._category_chart(obj.category) if obj.category else None
+
     def get_size_chart(self, obj):
-        chart = SizeChart.resolve_for_product(obj)
+        chart = self._resolve_size_chart(obj)
         if chart is None:
             return None
-        return SizeChartSerializer(chart, context=self.context).data
+        return self._cache(
+            ("chart", chart.id),
+            lambda: SizeChartSerializer(chart, context=self.context).data,
+        )
 
-    def get_related_colors(self, obj):
-        code = (obj.product_code or "").strip()
+    @staticmethod
+    def _color_base(code):
+        """Product code without its colour suffix, or None when it has no colour siblings."""
+        code = (code or "").strip()
         if "-" not in code:
-            return []
+            return None
         base = code.rsplit("-", 1)[0].strip()
         if len(base) < 3 or base.upper().startswith("OV-"):
+            return None
+        return base.upper()
+
+    def _catalogue(self):
+        return self._cache("catalogue", lambda: [
+            (row, (row["product_code"] or "").upper())
+            for row in Product.objects.filter(status=2)
+            .order_by("product_code", "id")
+            .values("id", "slug", "product_code", "name")
+        ])
+
+    def _siblings(self, base):
+        return self._cache(("siblings", base), lambda: [
+            row for row, code in self._catalogue() if code.startswith(f"{base}-")
+        ][:12])
+
+    def _sibling_media(self):
+        """First image and price of every colour sibling needed by this response."""
+        def build():
+            many = isinstance(self.parent, serializers.ListSerializer)
+            products = self.parent.instance if many else [self.instance]
+            bases = {self._color_base(p.product_code) for p in products} - {None}
+            ids = {row["id"] for base in bases for row in self._siblings(base)}
+            images, prices = {}, {}
+            # Active rows win over inactive ones, then the usual display order.
+            for image in sorted(
+                ProductImage.objects.filter(product_id__in=ids),
+                key=lambda i: (i.status != 2, i.order, i.id),
+            ):
+                images.setdefault(image.product_id, image)
+            for variant in sorted(
+                ProductVariant.objects.filter(product_id__in=ids),
+                key=lambda v: (v.status != 2, v.id),
+            ):
+                prices.setdefault(variant.product_id, str(variant.price))
+            return images, prices
+        return self._cache("sibling_media", build)
+
+    def get_related_colors(self, obj):
+        base = self._color_base(obj.product_code)
+        if base is None:
             return []
-        siblings = (
-            Product.objects
-            .filter(status=2, product_code__istartswith=f"{base}-")
-            .prefetch_related("images", "variants")
-            .order_by("product_code", "id")[:12]
-        )
-        items = list(siblings)
-        if len(items) < 2:
+        siblings = self._siblings(base)
+        if len(siblings) < 2:
             return []
+        images, prices = self._sibling_media()
         request = self.context.get("request")
         results = []
-        for sib in items:
-            first_image = (
-                sib.images.filter(status=2).order_by("order", "id").first()
-                or sib.images.order_by("order", "id").first()
-            )
+        for sib in siblings:
+            image = images.get(sib["id"])
             image_url = ""
-            if first_image and first_image.image:
-                image_url = request.build_absolute_uri(first_image.image.url) if request else first_image.image.url
-            first_variant = (
-                sib.variants.filter(status=2).order_by("id").first()
-                or sib.variants.order_by("id").first()
-            )
-            price = str(first_variant.price) if first_variant else "0"
+            if image and image.image:
+                image_url = request.build_absolute_uri(image.image.url) if request else image.image.url
             results.append({
-                "slug": sib.slug,
-                "product_code": sib.product_code or "",
-                "name": sib.name,
-                "price": price,
+                "slug": sib["slug"],
+                "product_code": sib["product_code"] or "",
+                "name": sib["name"],
+                "price": prices.get(sib["id"], "0"),
                 "image_url": image_url,
-                "is_current": sib.id == obj.id,
+                "is_current": sib["id"] == obj.id,
             })
         return results
 

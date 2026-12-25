@@ -412,7 +412,7 @@ class ProductListAPIView(ListAPIView):
         queryset = (
             Product.objects
             .filter(status=2)
-            .select_related("category", "brand", "gender")
+            .select_related("category", "brand", "gender", "size_chart", "size_chart_override")
             .prefetch_related(
                 "images", "variants", "variants__color", "variants__size", "categories",
             )
